@@ -1,4 +1,10 @@
-if not (getgc and hookfunction and getconstants) then return end
+if not (getgc and hookfunction) then return end
+
+local getconstants = getconstants or (debug and debug.getconstants)
+local getupvalues = getupvalues or (debug and debug.getupvalues)
+local getupvalue = getupvalue or (debug and debug.getupvalue)
+local setupvalue = setupvalue or (debug and debug.setupvalue)
+if not getconstants then return end
 
 local env = getfenv()
 local newcc = rawget(env, "newcclosure") or function(f) return f end
@@ -6,10 +12,8 @@ local newcc = rawget(env, "newcclosure") or function(f) return f end
 local LP = game:GetService("Players").LocalPlayer
 local rawKick = LP.Kick
 
-local hooked = {}
+local hooked = setmetatable({}, { __mode = "k" })
 local done = {}
-
-getgenv().__ADONIS_HIDE = function() end
 
 local function getconsts(fn)
     local ok, c = pcall(getconstants, fn)
@@ -17,7 +21,7 @@ local function getconsts(fn)
     return c
 end
 
-local function matchAll(fn, needed)
+local function matchAll(fn, needed, forbidden)
     local c = getconsts(fn)
     if not c then return false end
     local seen = {}
@@ -28,14 +32,19 @@ local function matchAll(fn, needed)
     for i = 1, #needed do
         if not seen[needed[i]] then return false end
     end
+    if forbidden then
+        for i = 1, #forbidden do
+            if seen[forbidden[i]] then return false end
+        end
+    end
     return true
 end
 
-local function scanGc(needed)
+local function scanGc(needed, forbidden)
     local gc = getgc()
     for i = 1, #gc do
         local fn = gc[i]
-        if type(fn) == "function" and not hooked[fn] and matchAll(fn, needed) then
+        if type(fn) == "function" and not hooked[fn] and matchAll(fn, needed, forbidden) then
             return fn
         end
     end
@@ -44,9 +53,9 @@ end
 
 local badActions = { kick=true, crash=true, kill=true, log=true, warn=true, notify=true, ban=true, detect=true }
 
-local function hookStubFn(name, needed, retvals)
+local function stub(name, needed, forbidden, retvals)
     if done[name] then return true end
-    local fn = scanGc(needed)
+    local fn = scanGc(needed, forbidden)
     if not fn then return false end
     local repl = newcc(function()
         if not retvals then return end
@@ -57,19 +66,18 @@ local function hookStubFn(name, needed, retvals)
     return false
 end
 
-local function hookGateFn(name, needed)
+local function gate(name, needed, forbidden)
     if done[name] then return true end
-    local fn = scanGc(needed)
+    local fn = scanGc(needed, forbidden)
     if not fn then return false end
     local orig
-    local repl = newcc(function(a, action, info, ...)
-        if type(action) == "string" and badActions[action] then return end
-        return orig(a, action, info, ...)
+    local repl = newcc(function(a, b, c, ...)
+        if type(a) == "string" and badActions[a] then return end
+        if type(b) == "string" and badActions[b] then return end
+        if orig then return orig(a, b, c, ...) end
     end)
-    local ok = pcall(function()
-        orig = hookfunction(fn, repl)
-    end)
-    if ok and orig then hooked[fn] = true; done[name] = true; return true end
+    local ok, ret = pcall(hookfunction, fn, repl)
+    if ok then orig = ret; hooked[fn] = true; done[name] = true; return true end
     return false
 end
 
@@ -87,16 +95,17 @@ local function hookKick()
     return false
 end
 
+local xboxTag = " - On Xbox"
+
 local tasks = {
-    function() return hookStubFn("idxDet",     { "indexInstance", "GetChildren" }, { false }) end,
-    function() return hookStubFn("nidxDet",    { "newindexInstance", "AllowThirdPartySales" }, { false }) end,
-    function() return hookStubFn("ncDet",      { "namecallInstance" }, { false }) end,
-    function() return hookStubFn("ieDet",      { "indexEnum", "Name" }, { false }) end,
-    function() return hookStubFn("neDet",      { "namecallEnum" }, { false }) end,
-    function() return hookStubFn("mobile",     { " - On Xbox", " - On mobile" }, { true }) end,
-    function() return hookStubFn("check",      { "failed to load", "meshcontentprovider failed to process" }, { false }) end,
-    function() return hookGateFn("send",       { "LastUpdate", "Fire", "NewEncrypt", "Key" }) end,
-    function() return hookGateFn("fire",       { "REMOTE_SEND", "RateLimits", "RemoteEvent", "Object" }) end,
+    function() return stub("idxDet",  { "indexInstance", "GetChildren" }, { xboxTag }, { false }) end,
+    function() return stub("nidxDet", { "newindexInstance", "AllowThirdPartySales" }, { xboxTag }, { false }) end,
+    function() return stub("ncDet",   { "namecallInstance" }, { xboxTag }, { false }) end,
+    function() return stub("ieDet",   { "indexEnum", "Name" }, { xboxTag }, { false }) end,
+    function() return stub("neDet",   { "namecallEnum" }, { xboxTag }, { false }) end,
+    function() return stub("check",   { "failed to load", "meshcontentprovider failed to process" }, { xboxTag }, { false }) end,
+    function() return gate("send",    { "LastUpdate", "NewEncrypt", "Key" }, { xboxTag }) end,
+    function() return gate("fire",    { "REMOTE_SEND", "RateLimits", "RemoteEvent", "Object" }, { xboxTag }) end,
     hookKick,
 }
 
@@ -110,7 +119,7 @@ end
 
 passAll()
 
-if not (done.idxDet and done.ncDet and done.send and done.kick) then
+if not (done.send and done.idxDet and done.ncDet and done.kick) then
     task.spawn(function()
         local deadline = os.clock() + 30
         local wait = 0.05
