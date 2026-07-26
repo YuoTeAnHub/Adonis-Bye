@@ -8,34 +8,8 @@ local rawKick = LP.Kick
 
 local hooked = {}
 local done = {}
-local hidden = setmetatable({}, { __mode = "k" })
 
-getgenv().__ADONIS_HIDE = function(fn) if type(fn) == "function" then hidden[fn] = true end end
-
-do
-    local origInfo = debug.info
-    local hook
-    hook = newcc(function(target, fmt, ...)
-        if type(target) == "function" and hidden[target] and type(fmt) == "string" then
-            local n = #fmt
-            local out = table.create(n)
-            for i = 1, n do
-                local c = string.sub(fmt, i, i)
-                if c == "s" then out[i] = "[C]"
-                elseif c == "l" then out[i] = -1
-                elseif c == "n" then out[i] = ""
-                elseif c == "a" then out[i] = 0
-                elseif c == "u" then out[i] = 0
-                elseif c == "f" then out[i] = target
-                else out[i] = origInfo(target, c) end
-            end
-            return table.unpack(out, 1, n)
-        end
-        return origInfo(target, fmt, ...)
-    end)
-    hidden[hook] = true
-    pcall(hookfunction, origInfo, hook)
-end
+getgenv().__ADONIS_HIDE = function() end
 
 local function getconsts(fn)
     local ok, c = pcall(getconstants, fn)
@@ -78,7 +52,6 @@ local function hookStubFn(name, needed, retvals)
         if not retvals then return end
         return table.unpack(retvals)
     end)
-    hidden[repl] = true
     local ok = pcall(hookfunction, fn, repl)
     if ok then hooked[fn] = true; done[name] = true; return true end
     return false
@@ -93,7 +66,6 @@ local function hookGateFn(name, needed)
         if type(action) == "string" and badActions[action] then return end
         return orig(a, action, info, ...)
     end)
-    hidden[repl] = true
     local ok = pcall(function()
         orig = hookfunction(fn, repl)
     end)
@@ -110,7 +82,6 @@ local function hookKick()
         end
         error("Expected ':' not '.' calling member function Kick", 0)
     end)
-    hidden[repl] = true
     local ok = pcall(hookfunction, rawKick, repl)
     if ok then done.kick = true; return true end
     return false
