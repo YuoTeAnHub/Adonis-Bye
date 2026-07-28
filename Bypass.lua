@@ -131,4 +131,8 @@ if not (done.send and done.idxDet and done.ncDet and done.kick) then
     end)
 end
 
-getgenv().__ADONIS_BYPASSED = done
+getgenv().__AdonisBypasset = done
+
+task.wait(3)
+
+warn('Done!')
