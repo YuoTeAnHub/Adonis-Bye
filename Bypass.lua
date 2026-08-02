@@ -1,75 +1,73 @@
 if not (getgc and hookfunction) then return end
 
 local getconstants = getconstants or (debug and debug.getconstants)
-local getupvalues = getupvalues or (debug and debug.getupvalues)
-local getupvalue = getupvalue or (debug and debug.getupvalue)
-local setupvalue = setupvalue or (debug and debug.setupvalue)
 if not getconstants then return end
 
-local env = getfenv()
-local newcc = rawget(env, "newcclosure") or function(f) return f end
+local iscclosure = iscclosure or is_c_closure
+local islclosure = islclosure or is_l_closure
+   or (iscclosure and function(f) return not iscclosure(f) end)
+   or function() return true end
 
-local LP = game:GetService("Players").LocalPlayer
+local newcc = newcclosure or function(f) return f end
+
+local type, pcall = type, pcall
+local task_wait, task_spawn = task.wait, task.spawn
+local os_clock = os.clock
+local getgc, hookfunction, getconstants = getgc, hookfunction, getconstants
+
+local LP      = game:GetService("Players").LocalPlayer
 local rawKick = LP.Kick
 
 local hooked = setmetatable({}, { __mode = "k" })
-local done = {}
+local done   = {}
 
-local function getconsts(fn)
-    local ok, c = pcall(getconstants, fn)
-    if not ok or type(c) ~= "table" then return nil end
-    return c
+local XBOX = " - On Xbox"
+
+local badActions = {
+    kick=true, crash=true, kill=true, log=true,
+    warn=true, notify=true, ban=true, detect=true,
+}
+
+local function makeStubRepl(retvals)
+    local n = retvals and #retvals or 0
+    if n == 0 then return newcc(function() end) end
+    if n == 1 then
+        local a = retvals[1]
+        return newcc(function() return a end)
+    end
+    if n == 2 then
+        local a, b = retvals[1], retvals[2]
+        return newcc(function() return a, b end)
+    end
+    local frozen = { table.unpack(retvals, 1, n) }
+    return newcc(function() return table.unpack(frozen, 1, n) end)
 end
 
-local function matchAll(fn, needed, forbidden)
-    local c = getconsts(fn)
-    if not c then return false end
-    local seen = {}
-    for i = 1, #c do
-        local v = c[i]
-        if type(v) == "string" then seen[v] = true end
-    end
-    for i = 1, #needed do
-        if not seen[needed[i]] then return false end
-    end
-    if forbidden then
-        for i = 1, #forbidden do
-            if seen[forbidden[i]] then return false end
-        end
-    end
-    return true
+local T = {
+    { name="idxDet",  kind="stub", needed={ "indexInstance", "GetChildren" },                                 retvals={ false } },
+    { name="nidxDet", kind="stub", needed={ "newindexInstance", "AllowThirdPartySales" },                     retvals={ false } },
+    { name="ncDet",   kind="stub", needed={ "namecallInstance" },                                             retvals={ false } },
+    { name="ieDet",   kind="stub", needed={ "indexEnum", "Name" },                                            retvals={ false } },
+    { name="neDet",   kind="stub", needed={ "namecallEnum" },                                                 retvals={ false } },
+    { name="check",   kind="stub", needed={ "failed to load", "meshcontentprovider failed to process" },      retvals={ false } },
+    { name="send",    kind="gate", needed={ "LastUpdate", "NewEncrypt", "Key" } },
+    { name="fire",    kind="gate", needed={ "REMOTE_SEND", "RateLimits", "RemoteEvent", "Object" } },
+}
+
+for _, t in ipairs(T) do
+    if t.kind == "stub" then t._repl = makeStubRepl(t.retvals) end
 end
 
-local function scanGc(needed, forbidden)
-    local gc = getgc()
-    for i = 1, #gc do
-        local fn = gc[i]
-        if type(fn) == "function" and not hooked[fn] and matchAll(fn, needed, forbidden) then
-            return fn
-        end
+local function applyStub(fn, t)
+    if done[t.name] then return end
+    if pcall(hookfunction, fn, t._repl) then
+        hooked[fn] = true
+        done[t.name] = true
     end
-    return nil
 end
 
-local badActions = { kick=true, crash=true, kill=true, log=true, warn=true, notify=true, ban=true, detect=true }
-
-local function stub(name, needed, forbidden, retvals)
-    if done[name] then return true end
-    local fn = scanGc(needed, forbidden)
-    if not fn then return false end
-    local repl = newcc(function()
-        if not retvals then return end
-        return table.unpack(retvals)
-    end)
-    local ok = pcall(hookfunction, fn, repl)
-    if ok then hooked[fn] = true; done[name] = true; return true end
-    return false
-end
-
-local function gate(name, needed, forbidden)
-    if done[name] then return true end
-    local fn = scanGc(needed, forbidden)
-    if not fn then return false end
+local function applyGate(fn, t)
+    if done[t.name] then return end
     local orig
     local repl = newcc(function(a, b, c, ...)
         if type(a) == "string" and badActions[a] then return end
@@ -77,62 +75,103 @@ local function gate(name, needed, forbidden)
         if orig then return orig(a, b, c, ...) end
     end)
     local ok, ret = pcall(hookfunction, fn, repl)
-    if ok then orig = ret; hooked[fn] = true; done[name] = true; return true end
-    return false
+    if ok then
+        orig = ret
+        hooked[fn] = true
+        done[t.name] = true
+    end
 end
 
 local function hookKick()
     if done.kick then return true end
-    local repl = newcc(function(self, ...)
+    local repl = newcc(function(self)
         if self == LP then return end
         if typeof(self) == "Instance" and self:IsA("Player") then
             error("Cannot kick a non-local Player from a LocalScript", 0)
         end
         error("Expected ':' not '.' calling member function Kick", 0)
     end)
-    local ok = pcall(hookfunction, rawKick, repl)
-    if ok then done.kick = true; return true end
+    if pcall(hookfunction, rawKick, repl) then
+        done.kick = true
+        return true
+    end
     return false
 end
 
-local xboxTag = " - On Xbox"
-
-local tasks = {
-    function() return stub("idxDet",  { "indexInstance", "GetChildren" }, { xboxTag }, { false }) end,
-    function() return stub("nidxDet", { "newindexInstance", "AllowThirdPartySales" }, { xboxTag }, { false }) end,
-    function() return stub("ncDet",   { "namecallInstance" }, { xboxTag }, { false }) end,
-    function() return stub("ieDet",   { "indexEnum", "Name" }, { xboxTag }, { false }) end,
-    function() return stub("neDet",   { "namecallEnum" }, { xboxTag }, { false }) end,
-    function() return stub("check",   { "failed to load", "meshcontentprovider failed to process" }, { xboxTag }, { false }) end,
-    function() return gate("send",    { "LastUpdate", "NewEncrypt", "Key" }, { xboxTag }) end,
-    function() return gate("fire",    { "REMOTE_SEND", "RateLimits", "RemoteEvent", "Object" }, { xboxTag }) end,
-    hookKick,
-}
-
-local function passAll()
-    local all = true
-    for i = 1, #tasks do
-        if not tasks[i]() then all = false end
+local function scanOnce()
+    local pending, np = {}, 0
+    for i = 1, #T do
+        local t = T[i]
+        if not done[t.name] then
+            np = np + 1
+            pending[np] = t
+        end
     end
-    return all
+    if np == 0 then return end
+
+    local gc = getgc()
+    for i = 1, #gc do
+        local fn = gc[i]
+        if type(fn) == "function" and not hooked[fn] and islclosure(fn) then
+            local ok, c = pcall(getconstants, fn)
+            if ok and type(c) == "table" then
+                local seen, hasStr
+                for j = 1, #c do
+                    local v = c[j]
+                    if type(v) == "string" then
+                        if not seen then seen = {} end
+                        seen[v] = true
+                        hasStr = true
+                    end
+                end
+                if hasStr and not seen[XBOX] then
+                    for k = 1, np do
+                        local t = pending[k]
+                        if t and not done[t.name] then
+                            local needed = t.needed
+                            local match = true
+                            for m = 1, #needed do
+                                if not seen[needed[m]] then match = false; break end
+                            end
+                            if match then
+                                if t.kind == "stub" then applyStub(fn, t) else applyGate(fn, t) end
+                                if hooked[fn] then
+                                    pending[k] = nil
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
 end
 
-passAll()
+local function allCriticalDone()
+    return done.send and done.idxDet and done.ncDet and done.kick
+end
 
-if not (done.send and done.idxDet and done.ncDet and done.kick) then
-    task.spawn(function()
-        local deadline = os.clock() + 30
-        local wait = 0.05
-        while os.clock() < deadline do
-            if passAll() then break end
-            task.wait(wait)
-            if wait < 1 then wait = wait * 1.4 end
+local function pass()
+    scanOnce()
+    hookKick()
+    return allCriticalDone()
+end
+
+pass()
+
+if not allCriticalDone() then
+    task_spawn(function()
+        local deadline = os_clock() + 30
+        local w = 0.05
+        while os_clock() < deadline do
+            if pass() then break end
+            task_wait(w)
+            if w < 1 then w = w * 1.4 end
         end
     end)
 end
 
 getgenv().__AdonisBypasset = done
-
-task.wait(3)
 
 warn('Done!')
